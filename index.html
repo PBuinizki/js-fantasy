@@ -1,0 +1,481 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <title>Хроники Кода — Chronicles of Code</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
+    html, body { width: 100%; height: 100%; background: #050a10; overflow: hidden; display: flex; justify-content: center; align-items: center; }
+    canvas { display: block; box-shadow: 0 0 50px rgba(0,0,0,0.9), 0 0 20px rgba(62,224,192,0.15); cursor: none; }
+  </style>
+</head>
+<body>
+  <canvas id="gameCanvas" width="1280" height="720"></canvas>
+<script>
+(() => {
+  const canvas = document.getElementById('gameCanvas'), ctx = canvas.getContext('2d'), WIDTH = 1280, HEIGHT = 720;
+  const shuffle = arr => [...arr].sort(() => Math.random() - 0.5);
+
+  const SoundEngine = {
+    ctx: null,
+    init() {
+      if (!this.ctx) { const C = window.AudioContext || window.webkitAudioContext; if (C) this.ctx = new C(); }
+      if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume();
+    },
+    tone(f, t, d, v = 0.12, s = null) {
+      if (!this.ctx) return;
+      const o = this.ctx.createOscillator(), g = this.ctx.createGain();
+      o.type = t; o.frequency.setValueAtTime(f, this.ctx.currentTime);
+      if (s) o.frequency.exponentialRampToValueAtTime(s, this.ctx.currentTime + d);
+      g.gain.setValueAtTime(v, this.ctx.currentTime); g.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + d);
+      o.connect(g); g.connect(this.ctx.destination); o.start(); o.stop(this.ctx.currentTime + d);
+    },
+    click() { this.tone(520, 'triangle', 0.08, 0.08, 680); },
+    snap() { this.tone(440, 'sine', 0.15, 0.12, 880); },
+    success() { this.tone(523, 'sine', 0.25); setTimeout(() => this.tone(659, 'sine', 0.25), 90); setTimeout(() => this.tone(784, 'triangle', 0.4), 180); },
+    error() { this.tone(160, 'sawtooth', 0.35, 0.15, 70); },
+    gameover() { this.tone(140, 'sawtooth', 0.7, 0.18, 45); }
+  };
+
+  const GameState = {
+    screen: 'TITLE', lives: 3, maxLives: 3, mana: 0, runesRestored: 0, totalRunes: 10,
+    runChapters: new Array(), chapterIndex: 0, stepIndex: 0, dialogueLineIndex: 0,
+    gameOverReason: '', feedback: null, time: 0, particles: new Array(),
+    mouse: { x: 640, y: 360, down: false, hovered: false }, drag: { activeCard: null, offsetX: 0, offsetY: 0 },
+    taskUI: { cards: new Array(), slots: new Array(), checkBtn: null, clearBtn: null }
+  };
+
+  const AntiCheat = {
+    init() {
+      ['contextmenu', 'copy', 'cut', 'selectstart', 'dragstart'].forEach(e => document.addEventListener(e, ev => { ev.preventDefault(); return false; }));
+      const breach = () => { if (GameState.screen === 'TASK') { SoundEngine.gameover(); GameState.screen = 'GAMEOVER'; GameState.gameOverReason = 'Тьма поглотила тебя: связь с кодом прервана'; } };
+      document.addEventListener('visibilitychange', () => { if (document.hidden) breach(); });
+      window.addEventListener('blur', breach);
+      window.addEventListener('beforeunload', e => { if (GameState.screen === 'TASK' || GameState.screen === 'DIALOGUE') { e.preventDefault(); e.returnValue = ''; } });
+    }
+  };
+  const CHAPTER_TEMPLATES = [
+    {
+      name: 'Глава I: Пещера Переменных', theme: 'cave', tasksPerRun: 3,
+      intro: [
+        { speaker: 'Магистр Ордуин', portrait: 'orduin', text: 'Тёмный Компилятор разорвал нити кода Аквилона. Возьми гримуар и восстанови десять великих рун!' },
+        { speaker: 'Ученик', portrait: 'apprentice', text: 'Клянусь пером и искрой, Магистр. Я перепишу искажённые заклинания.' }
+      ],
+      pool: [
+        { block: 'Блок 1: Переменные', runeName: 'Руна Истинного Имени', restoresRune: true, mode: 'drag',
+          lore: 'Каменный страж забыл своё имя. Собери неизменяемую константу.',
+          prompt: 'Объяви константу guardian со значением "Страж":',
+          slotsCount: 5, tokens: ['const', 'let', 'guardian', '=', '"Страж"', ';', '100'], answer: ['const', 'guardian', '=', '"Страж"', ';'] },
+        { block: 'Блок 1: Типы данных', runeName: 'Руна Слияния Сущностей', restoresRune: true, mode: 'choice',
+          lore: 'Кристалл отражений требует правильного сплетения числа и строки.',
+          prompt: 'Что выведет выражение: let lvl = 3; `Ранг: ${lvl + 2}` ?',
+          options: ['"Ранг: 5"', '"Ранг: 32"', '"Ранг: ${lvl + 2}"', 'ReferenceError'], correct: '"Ранг: 5"' },
+        { block: 'Блок 1: Приведение типов', runeName: 'Руна Зеркальной Тени', restoresRune: false, mode: 'choice',
+          lore: 'Тень искажает сложение строки и числа.',
+          prompt: 'Чему равно выражение: "5" + 3 - 1 ?',
+          options: ['52', '7', '"531"', 'NaN'], correct: '52' },
+        { block: 'Блок 1: Переменные', runeName: 'Руна Живой Маны', restoresRune: false, mode: 'drag',
+          lore: 'Запас маны будет меняться в бою — нужна изменяемая переменная.',
+          prompt: 'Объяви изменяемую переменную mana со значением 50:',
+          slotsCount: 5, tokens: ['let', 'const', 'mana', '=', '50', ';', '"50"'], answer: ['let', 'mana', '=', '50', ';'] },
+        { block: 'Блок 1: Типы данных', runeName: 'Руна Пустоты', restoresRune: false, mode: 'choice',
+          lore: 'Оракул спрашивает об истинной природе пустого сосуда.',
+          prompt: 'Что вернёт оператор: typeof null ?',
+          options: ['"object"', '"null"', '"undefined"', '"boolean"'], correct: '"object"' }
+      ]
+    },
+    {
+      name: 'Глава II: Болото Условий', theme: 'forest', tasksPerRun: 3,
+      intro: [
+        { speaker: 'Леди Сильвана', portrait: 'silvana', text: 'Добро пожаловать в Болото Условий. Один неверный логический оператор — и трясина затянет тебя.' },
+        { speaker: 'Ученик', portrait: 'apprentice', text: 'Мои условия строги, Леди Сильвана. Тьма не проведёт меня.' }
+      ],
+      pool: [
+        { block: 'Блок 2: Сравнение', runeName: 'Руна Строгой Истины', restoresRune: true, mode: 'choice',
+          lore: 'Врата пропускают лишь того, чьё заклинание возвращает true.',
+          prompt: 'Какой результат вернёт: (10 === "10") || (true && !false) ?',
+          options: ['true', 'false', '"10"', 'TypeError'], correct: 'true' },
+        { block: 'Блок 2: Тернарный оператор', runeName: 'Руна Развилки Судеб', restoresRune: true, mode: 'drag',
+          lore: 'Мост над бездной появляется только при достаточной мане.',
+          prompt: 'Если mana > 5, вернуть "Мост", иначе "Бездна":',
+          slotsCount: 6, tokens: ['mana > 5', '?', '"Мост"', ':', '"Бездна"', ';', '&&', 'if'], answer: ['mana > 5', '?', '"Мост"', ':', '"Бездна"', ';'] },
+        { block: 'Блок 2: Логика', runeName: 'Руна Двойного Отрицания', restoresRune: false, mode: 'choice',
+          lore: 'Призрак шепчет пустые строки и нули.',
+          prompt: 'Что вернёт выражение: Boolean("") || Boolean(0) || Boolean("0") ?',
+          options: ['true', 'false', '0', '""'], correct: 'true' },
+        { block: 'Блок 2: Операторы', runeName: 'Руна Осторожного Шага', restoresRune: false, mode: 'choice',
+          lore: 'Оператор нулевого слияния защищает от пустоты.',
+          prompt: 'Чему равно: 0 ?? 100 ?',
+          options: ['0', '100', 'null', 'undefined'], correct: '0' },
+        { block: 'Блок 2: Условия', runeName: 'Руна Щита Света', restoresRune: false, mode: 'drag',
+          lore: 'Активируй щит, если враг рядом и мана не пуста.',
+          prompt: 'Собери условие: if (enemy && mana > 0)',
+          slotsCount: 6, tokens: ['if', '(', 'enemy', '&&', 'mana > 0', ')', '||', '!'], answer: ['if', '(', 'enemy', '&&', 'mana > 0', ')'] }
+      ]
+    },
+    {
+      name: 'Глава III: Лес Циклов', theme: 'forest', tasksPerRun: 3,
+      intro: [
+        { speaker: 'Леди Сильвана', portrait: 'silvana', text: 'Тропа здесь зациклена проклятием Компилятора. Ищи условие выхода!' },
+        { speaker: 'Ученик', portrait: 'apprentice', text: 'Ни один цикл не станет бесконечным в моих руках.' }
+      ],
+      pool: [
+        { block: 'Блок 3: Цикл for', runeName: 'Руна Спирали Времени', restoresRune: true, mode: 'choice',
+          lore: 'Древний дуб считает шаги путника, пропуская нечётные числа.',
+          prompt: 'Чему равна sum? let sum = 0; for (let i = 1; i <= 4; i++) { if (i % 2 !== 0) continue; sum += i; }',
+          options: ['6', '10', '4', '2'], correct: '6' },
+        { block: 'Блок 3: Цикл while', runeName: 'Руна Разрыва Круга', restoresRune: true, mode: 'drag',
+          lore: 'Призрачный волк атакует. Разорви цикл, когда щит упадёт до нуля.',
+          prompt: 'Собери условие экстренного выхода из цикла:',
+          slotsCount: 6, tokens: ['if', '(', 'shield <= 0', ')', 'break', ';', 'continue', 'return'], answer: ['if', '(', 'shield <= 0', ')', 'break', ';'] },
+        { block: 'Блок 3: Итерации', runeName: 'Руна Обратного Отсчёта', restoresRune: false, mode: 'choice',
+          lore: 'Песочные часы сыплются вниз.',
+          prompt: 'Сколько раз выполнится тело цикла: for (let i = 5; i > 2; i--) ?',
+          options: ['3', '2', '4', '5'], correct: '3' },
+        { block: 'Блок 3: Цикл do..while', runeName: 'Руна Первого Удара', restoresRune: false, mode: 'choice',
+          lore: 'Даже при ложном условии клинок наносит один удар.',
+          prompt: 'Чему равен x после: let x = 10; do { x += 5; } while (x < 5); ?',
+          options: ['15', '10', '5', '0'], correct: '15' }
+      ]
+    },
+    {
+      name: 'Глава IV: Архив Структур', theme: 'cave', tasksPerRun: 3,
+      intro: [
+        { speaker: 'Голем-библиотекарь', portrait: 'golem', text: '[Гудит древним камнем, указывая рунами на свитки с массивами и объектами]' },
+        { speaker: 'Ученик', portrait: 'apprentice', text: 'Я наведу порядок в свитках знаний.' }
+      ],
+      pool: [
+        { block: 'Блок 5: Массивы', runeName: 'Руна Архива Знаний', restoresRune: true, mode: 'choice',
+          lore: 'Отфильтруй только те свитки, чья сила больше 50.',
+          prompt: 'Что вернёт: [20, 75, 40, 90].filter(x => x > 50).length ?',
+          options: ['2', '4', '[75, 90]', '165'], correct: '2' },
+        { block: 'Блок 5: Объекты', runeName: 'Руна Сущности Артефакта', restoresRune: true, mode: 'drag',
+          lore: 'Извлеки свойство power из артефакта relic.',
+          prompt: 'Объяви переменную p, равную свойству power объекта relic:',
+          slotsCount: 5, tokens: ['let', 'p', '=', 'relic.power', ';', 'relic', 'const'], answer: ['let', 'p', '=', 'relic.power', ';'] },
+        { block: 'Блок 5: Метод map', runeName: 'Руна Усиления Свитков', restoresRune: false, mode: 'choice',
+          lore: 'Каждый кристалл в ряду удваивает свою энергию.',
+          prompt: 'Что вернёт: [1, 2, 3].map(n => n * 2)[1] ?',
+          options: ['4', '2', '6', 'undefined'], correct: '4' },
+        { block: 'Блок 5: Массивы', runeName: 'Руна Последней Печати', restoresRune: false, mode: 'choice',
+          lore: 'Свиток извлекается с самого верха стопки.',
+          prompt: 'Что вернёт метод pop() для массива const a = ["огонь", "лёд"]; a.pop() ?',
+          options: ['"лёд"', '"огонь"', '["огонь"]', '2'], correct: '"лёд"' }
+      ]
+    },
+    {
+      name: 'Глава V: Цитадель Функций', theme: 'citadel', tasksPerRun: 3,
+      intro: [
+        { speaker: 'Тёмный Компилятор', portrait: 'compiler', text: 'Ты добрался до Цитадели! Но твои функции бессильны против моей энтропии!' },
+        { speaker: 'Ученик', portrait: 'apprentice', text: 'Финальные руны восстановят порядок в Аквилоне!' }
+      ],
+      pool: [
+        { block: 'Блок 4: Функции', runeName: 'Руна Призыва Заклинания', restoresRune: true, mode: 'drag',
+          lore: 'Собери стрелочную функцию удвоения магического заряда.',
+          prompt: 'Собери стрелочную функцию cast(x), возвращающую x * 2:',
+          slotsCount: 6, tokens: ['const', 'cast', '=', 'x =>', 'x * 2', ';', 'return', 'function'], answer: ['const', 'cast', '=', 'x =>', 'x * 2', ';'] },
+        { block: 'Блок 4: Возврат значения', runeName: 'Руна Пустого Эха', restoresRune: false, mode: 'choice',
+          lore: 'Заклинание произнесено, но руна return стёрта.',
+          prompt: 'Что вернёт вызов heal(50)? function heal(hp) { let res = hp + 10; }',
+          options: ['undefined', '60', '50', 'ReferenceError'], correct: 'undefined' },
+        { block: 'Блок 6: События', runeName: 'Руна Живого Отклика', restoresRune: true, mode: 'choice',
+          lore: 'Алтарь ждёт нажатия рунного камня. Не вызови заклинание раньше клика!',
+          prompt: 'Как привязать функцию strike к событию "click" на алтаре altar?',
+          options: ['altar.addEventListener("click", strike);', 'altar.addEventListener("click", strike());', 'altar.on("click") = strike;', 'strike.addEventListener(altar, "click");'], correct: 'altar.addEventListener("click", strike);' },
+        { block: 'Блок 7: Ошибки', runeName: 'Руна Очищения Кода', restoresRune: false, mode: 'choice',
+          lore: 'Определи природу проклятия при попытке изменить константу.',
+          prompt: 'Какая ошибка возникнет: const dark = 1; dark = 2; ?',
+          options: ['TypeError', 'ReferenceError', 'SyntaxError', 'RangeError'], correct: 'TypeError' },
+        { block: 'Блок 7: Ошибки', runeName: 'Руна Несуществующего Имени', restoresRune: false, mode: 'choice',
+          lore: 'Заклинатель обратился к руне, которая никогда не была объявлена.',
+          prompt: 'Какая ошибка возникнет при чтении необъявленной переменной unknownRune ?',
+          options: ['ReferenceError', 'TypeError', 'SyntaxError', 'EvalError'], correct: 'ReferenceError' }
+      ]
+    }
+  ];
+  const NarrativeEngine = {
+    buildRandomRun() {
+      return CHAPTER_TEMPLATES.map(tpl => {
+        const pickedTasks = shuffle(tpl.pool).slice(0, tpl.tasksPerRun).map(t => {
+          const copy = { ...t, type: 'task' };
+          if (copy.mode === 'choice') {
+            copy.shuffledOptions = shuffle(copy.options);
+          }
+          return copy;
+        });
+        return {
+          name: tpl.name,
+          theme: tpl.theme,
+          steps: [{ type: 'dialogue', lines: tpl.intro }, ...pickedTasks]
+        };
+      });
+    },
+    startGame() {
+      SoundEngine.init(); SoundEngine.click();
+      const runChapters = this.buildRandomRun();
+      // Считаем сколько рун выпало в этой генерации
+      let runesCount = 0;
+      runChapters.forEach(c => c.steps.forEach(s => { if (s.restoresRune) runesCount++; }));
+      Object.assign(GameState, {
+        lives: 3, mana: 0, runesRestored: 0, totalRunes: Math.max(1, runesCount),
+        runChapters, chapterIndex: 0, stepIndex: 0, dialogueLineIndex: 0, feedback: null
+      });
+      this.loadCurrentStep();
+    },
+    getCurrentStep() {
+      const c = GameState.runChapters[GameState.chapterIndex];
+      return c ? (c.steps[GameState.stepIndex] || null) : null;
+    },
+    loadCurrentStep() {
+      const s = this.getCurrentStep();
+      if (!s) { GameState.screen = 'VICTORY'; SoundEngine.success(); return; }
+      if (s.type === 'dialogue') { GameState.screen = 'DIALOGUE'; GameState.dialogueLineIndex = 0; }
+      else { GameState.screen = 'TASK'; TaskEngine.setupTaskUI(s); }
+    },
+    advanceDialogue() {
+      SoundEngine.click(); const s = this.getCurrentStep();
+      if (s && s.type === 'dialogue' && ++GameState.dialogueLineIndex >= s.lines.length) this.nextStep();
+    },
+    nextStep() {
+      if (++GameState.stepIndex >= GameState.runChapters[GameState.chapterIndex].steps.length) {
+        GameState.chapterIndex++; GameState.stepIndex = 0;
+      }
+      this.loadCurrentStep();
+    }
+  };
+
+  const TaskEngine = {
+    setupTaskUI(task) {
+      GameState.taskUI.cards = new Array(); GameState.taskUI.slots = new Array(); GameState.drag.activeCard = null;
+      if (task.mode === 'choice') {
+        task.shuffledOptions.forEach((opt, i) => GameState.taskUI.cards.push({
+          id: i, text: opt, x: 220 + (i % 2) * 440, y: 390 + Math.floor(i / 2) * 110, w: 400, h: 85
+        }));
+      } else {
+        const sx = (WIDTH - (task.slotsCount * 164 - 16)) / 2;
+        for (let i = 0; i < task.slotsCount; i++) GameState.taskUI.slots.push({ index: i, x: sx + i * 164, y: 365, w: 148, h: 58, card: null });
+        const sh = shuffle(task.tokens), cx = (WIDTH - (sh.length * 156 - 16)) / 2;
+        sh.forEach((t, i) => GameState.taskUI.cards.push({ id: i, text: t, x: cx + i * 156, y: 485, homeX: cx + i * 156, homeY: 485, w: 140, h: 52, slotIndex: null }));
+        GameState.taskUI.checkBtn = { x: 430, y: 585, w: 200, h: 52, label: 'Сотворить' };
+        GameState.taskUI.clearBtn = { x: 650, y: 585, w: 200, h: 52, label: 'Очистить руны' };
+      }
+    },
+    evaluateChoice(chosenText) { const t = NarrativeEngine.getCurrentStep(); chosenText === t.correct ? this.win(t) : this.fail(); },
+    evaluateDrag() {
+      const t = NarrativeEngine.getCurrentStep(), sl = GameState.taskUI.slots;
+      if (sl.some(s => !s.card)) { GameState.feedback = { text: 'Заполни все рунические слоты!', type: 'bad', timer: 1.5 }; SoundEngine.error(); return; }
+      sl.map(s => s.card.text).every((v, i) => v === t.answer[i]) ? this.win(t) : (this.clearSlots(), this.fail());
+    },
+    clearSlots() {
+      GameState.taskUI.slots.forEach(s => s.card = null);
+      GameState.taskUI.cards.forEach(c => { c.slotIndex = null; c.x = c.homeX; c.y = c.homeY; });
+    },
+    win(t) {
+      SoundEngine.success(); GameState.mana += 150;
+      if (t.restoresRune) GameState.runesRestored = Math.min(GameState.totalRunes, GameState.runesRestored + 1);
+      GameState.feedback = { text: t.restoresRune ? `Руна восстановлена: ${t.runeName}! (+150 маны)` : 'Заклинание сработало верно! (+150 маны)', type: 'good', timer: 1.3 };
+      setTimeout(() => { if (GameState.screen === 'TASK') { GameState.feedback = null; NarrativeEngine.nextStep(); } }, 1100);
+    },
+    fail() {
+      SoundEngine.error();
+      if (--GameState.lives <= 0) { SoundEngine.gameover(); GameState.screen = 'GAMEOVER'; GameState.gameOverReason = 'Все три свечи жизни угасли. Искажённый код поглотил тебя.'; }
+      else GameState.feedback = { text: `Сбой заклинания! Одна свеча угасла (осталось: ${GameState.lives})`, type: 'bad', timer: 1.8 };
+    }
+  };
+  const InputHandler = {
+    init() {
+      const pos = e => { const r = canvas.getBoundingClientRect(); return { x: (e.clientX - r.left) * (WIDTH / r.width), y: (e.clientY - r.top) * (HEIGHT / r.height) }; };
+      canvas.addEventListener('mousemove', e => {
+        const p = pos(e); GameState.mouse.x = p.x; GameState.mouse.y = p.y;
+        if (GameState.drag.activeCard) { GameState.drag.activeCard.x = p.x - GameState.drag.offsetX; GameState.drag.activeCard.y = p.y - GameState.drag.offsetY; }
+      });
+      canvas.addEventListener('mousedown', e => {
+        if (e.button !== 0) return; SoundEngine.init(); const p = pos(e); GameState.mouse.x = p.x; GameState.mouse.y = p.y;
+        this.down(p.x, p.y);
+      });
+      window.addEventListener('mouseup', () => {
+        if (GameState.drag.activeCard) { this.drop(GameState.drag.activeCard); GameState.drag.activeCard = null; }
+      });
+    },
+    hit(x, y, r) { return r && x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h; },
+    down(x, y) {
+      if (GameState.screen === 'TITLE' && this.hit(x, y, { x: 480, y: 500, w: 320, h: 68 })) return NarrativeEngine.startGame();
+      if ((GameState.screen === 'GAMEOVER' || GameState.screen === 'VICTORY') && this.hit(x, y, { x: 470, y: 520, w: 340, h: 64 })) return NarrativeEngine.startGame();
+      if (GameState.screen === 'DIALOGUE' && y >= 460) return NarrativeEngine.advanceDialogue();
+      if (GameState.screen === 'TASK') {
+        const t = NarrativeEngine.getCurrentStep();
+        if (!t || (GameState.feedback && GameState.feedback.type === 'good')) return;
+        if (t.mode === 'choice') {
+          for (const c of GameState.taskUI.cards) if (this.hit(x, y, c)) return TaskEngine.evaluateChoice(c.text);
+        } else {
+          if (this.hit(x, y, GameState.taskUI.checkBtn)) { SoundEngine.click(); return TaskEngine.evaluateDrag(); }
+          if (this.hit(x, y, GameState.taskUI.clearBtn)) { SoundEngine.click(); return TaskEngine.clearSlots(); }
+          for (let i = GameState.taskUI.cards.length - 1; i >= 0; i--) {
+            const c = GameState.taskUI.cards[i];
+            if (this.hit(x, y, c)) {
+              SoundEngine.click();
+              if (c.slotIndex !== null) { GameState.taskUI.slots[c.slotIndex].card = null; c.slotIndex = null; }
+              GameState.drag.activeCard = c; GameState.drag.offsetX = x - c.x; GameState.drag.offsetY = y - c.y;
+              GameState.taskUI.cards.splice(i, 1); GameState.taskUI.cards.push(c); break;
+            }
+          }
+        }
+      }
+    },
+    drop(c) {
+      const sl = GameState.taskUI.slots.find(s => this.hit(c.x + c.w / 2, c.y + c.h / 2, s));
+      if (sl) {
+        if (sl.card && sl.card !== c) { sl.card.slotIndex = null; sl.card.x = sl.card.homeX; sl.card.y = sl.card.homeY; }
+        sl.card = c; c.slotIndex = sl.index; c.x = sl.x + (sl.w - c.w) / 2; c.y = sl.y + (sl.h - c.h) / 2; SoundEngine.snap();
+      } else { c.slotIndex = null; c.x = c.homeX; c.y = c.homeY; }
+    }
+  };
+
+  const Renderer = {
+    initParticles() {
+      GameState.particles = Array.from({ length: 50 }, () => ({
+        x: Math.random() * WIDTH, y: Math.random() * HEIGHT, r: 1 + Math.random() * 2.5,
+        vx: (Math.random() - 0.5) * 0.35, vy: -0.2 - Math.random() * 0.5,
+        color: Math.random() > 0.4 ? '#3ee0c0' : '#d4af37', alpha: 0.3 + Math.random() * 0.5
+      }));
+    },
+    rr(x, y, w, h, r) {
+      ctx.beginPath(); ctx.moveTo(x + r, y); ctx.lineTo(x + w - r, y); ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+      ctx.lineTo(x + w, y + h - r); ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h); ctx.lineTo(x + r, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - r); ctx.lineTo(x, y + r); ctx.quadraticCurveTo(x, y, x + r, y); ctx.closePath();
+    },
+    wrap(text, x, y, mw, lh) {
+      let cy = y;
+      for (const p of text.split('\n')) {
+        let line = '';
+        for (const w of p.split(' ')) {
+          if (ctx.measureText(line + w).width > mw && line) { ctx.fillText(line.trim(), x, cy); line = w + ' '; cy += lh; }
+          else line += w + ' ';
+        }
+        ctx.fillText(line.trim(), x, cy); cy += lh;
+      }
+    },
+    bg() {
+      const th = GameState.screen === 'TITLE' ? 'temple' : (GameState.runChapters[GameState.chapterIndex]?.theme || 'temple');
+      const g = ctx.createLinearGradient(0, 0, 0, HEIGHT);
+      if (th === 'cave') { g.addColorStop(0, '#091422'); g.addColorStop(1, '#12263a'); }
+      else if (th === 'forest') { g.addColorStop(0, '#08181a'); g.addColorStop(1, '#112a2c'); }
+      else if (th === 'citadel') { g.addColorStop(0, '#130d24'); g.addColorStop(1, '#231934'); }
+      else { g.addColorStop(0, '#09131f'); g.addColorStop(1, '#162536'); }
+      ctx.fillStyle = g; ctx.fillRect(0, 0, WIDTH, HEIGHT);
+      ctx.strokeStyle = 'rgba(62,224,192,0.12)'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(640, 280, 175, 0, Math.PI * 2); ctx.stroke();
+      for (const p of GameState.particles) {
+        p.x += p.vx; p.y += p.vy; if (p.y < 0) p.y = HEIGHT;
+        ctx.globalAlpha = p.alpha; ctx.fillStyle = p.color;
+        ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    },
+    hud() {
+      ctx.fillStyle = 'rgba(10,18,30,0.85)'; ctx.fillRect(0, 0, WIDTH, 68);
+      ctx.strokeStyle = '#d4af37'; ctx.beginPath(); ctx.moveTo(0, 68); ctx.lineTo(WIDTH, 68); ctx.stroke();
+      ctx.fillStyle = '#a8b5c8'; ctx.font = '15px Georgia'; ctx.textAlign = 'left'; ctx.fillText('Свечи жизни:', 28, 38);
+      for (let i = 0; i < 3; i++) {
+        const x = 148 + i * 36, lit = i < GameState.lives;
+        ctx.fillStyle = lit ? '#e8dec8' : '#4a4a58'; ctx.fillRect(x - 6, 26, 12, 22);
+        if (lit) { ctx.fillStyle = '#ffd166'; ctx.beginPath(); ctx.arc(x, 18 + Math.sin(GameState.time * 14 + x), 5, 0, Math.PI * 2); ctx.fill(); }
+      }
+      ctx.fillStyle = '#d4af37'; ctx.font = 'bold 21px Georgia'; ctx.textAlign = 'center';
+      ctx.fillText(GameState.runChapters[GameState.chapterIndex]?.name || 'Аквилон', 640, 41);
+      ctx.textAlign = 'right'; ctx.fillStyle = '#3ee0c0'; ctx.font = 'bold 17px "Courier New"';
+      ctx.fillText(`Руны: ${GameState.runesRestored}/${GameState.totalRunes}   |   Мана: ${GameState.mana}`, 1250, 40);
+    },
+    btn(b, hov) {
+      this.rr(b.x, b.y, b.w, b.h, 10); ctx.fillStyle = hov ? '#233447' : '#162231'; ctx.fill();
+      ctx.lineWidth = hov ? 2.5 : 1.8; ctx.strokeStyle = hov ? '#3ee0c0' : '#d4af37'; ctx.stroke();
+      ctx.fillStyle = hov ? '#3ee0c0' : '#d4af37'; ctx.font = 'bold 20px Georgia';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(b.label, b.x + b.w / 2, b.y + b.h / 2);
+      ctx.textBaseline = 'alphabetic';
+    },
+    portrait(type, x, y, s) {
+      this.rr(x, y, s, s, 12); ctx.fillStyle = '#111a28'; ctx.fill();
+      ctx.lineWidth = 3; ctx.strokeStyle = type === 'compiler' ? '#e63946' : '#d4af37'; ctx.stroke();
+      const cx = x + s / 2, cy = y + s / 2;
+      ctx.fillStyle = type === 'compiler' ? '#ff2a4b' : '#3ee0c0';
+      ctx.beginPath(); ctx.arc(cx, cy, 32, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#090e16'; ctx.font = 'bold 16px "Courier New"'; ctx.textAlign = 'center';
+      ctx.fillText(type.slice(0, 3).toUpperCase(), cx, cy + 5);
+    },
+    render() {
+      GameState.mouse.hovered = false; ctx.clearRect(0, 0, WIDTH, HEIGHT); this.bg();
+      if (GameState.screen === 'TITLE') {
+        ctx.textAlign = 'center'; ctx.fillStyle = '#d4af37'; ctx.font = 'bold 64px Georgia'; ctx.fillText('ХРОНИКИ КОДА', 640, 220);
+        ctx.fillStyle = '#3ee0c0'; ctx.font = '24px "Courier New"'; ctx.fillText('CHRONICLES OF CODE • 5 ГЛАВ', 640, 268);
+        ctx.fillStyle = '#b8c4d4'; ctx.font = '19px Georgia';
+        this.wrap('Каждый поход генерирует случайные испытания по JavaScript. Восстанови руны и останови Тёмного Компилятора!', 640, 345, 780, 30);
+        const b = { x: 480, y: 500, w: 320, h: 68, label: 'Начать путь' }, h = InputHandler.hit(GameState.mouse.x, GameState.mouse.y, b);
+        if (h) GameState.mouse.hovered = true; this.btn(b, h);
+      } else if (GameState.screen === 'DIALOGUE') {
+        this.hud(); const l = NarrativeEngine.getCurrentStep().lines[GameState.dialogueLineIndex];
+        this.rr(90, 465, 1100, 215, 14); ctx.fillStyle = 'rgba(11,20,34,0.94)'; ctx.fill(); ctx.strokeStyle = '#d4af37'; ctx.stroke();
+        this.portrait(l.portrait, 114, 489, 165);
+        ctx.textAlign = 'left'; ctx.fillStyle = '#3ee0c0'; ctx.font = 'bold 22px Georgia'; ctx.fillText(l.speaker, 305, 519);
+        ctx.fillStyle = '#e6ecf5'; ctx.font = '20px Georgia'; this.wrap(l.text, 305, 560, 850, 30);
+        ctx.textAlign = 'right'; ctx.fillStyle = '#d4af37'; ctx.font = 'italic 16px Georgia'; ctx.fillText('Нажмите на свиток >>', 1160, 658);
+      } else if (GameState.screen === 'TASK') {
+        this.hud(); const t = NarrativeEngine.getCurrentStep();
+        this.rr(110, 92, 1060, 235, 14); ctx.fillStyle = 'rgba(13,24,38,0.92)'; ctx.fill(); ctx.strokeStyle = '#3ee0c0'; ctx.stroke();
+        ctx.textAlign = 'left'; ctx.fillStyle = '#d4af37'; ctx.font = 'bold 18px Georgia'; ctx.fillText(`${t.runeName} • ${t.block}`, 138, 126);
+        ctx.fillStyle = '#9fb0c7'; ctx.font = 'italic 17px Georgia'; ctx.fillText(t.lore, 138, 156);
+        ctx.fillStyle = '#ffffff'; ctx.font = 'bold 19px "Courier New"'; this.wrap(t.prompt, 138, 206, 1000, 28);
+        if (t.mode === 'choice') {
+          for (const c of GameState.taskUI.cards) {
+            const h = InputHandler.hit(GameState.mouse.x, GameState.mouse.y, c); if (h) GameState.mouse.hovered = true;
+            this.rr(c.x, c.y, c.w, c.h, 10); ctx.fillStyle = h ? '#243548' : '#1b2636'; ctx.fill();
+            ctx.strokeStyle = h ? '#3ee0c0' : '#d4af37'; ctx.stroke();
+            ctx.fillStyle = h ? '#3ee0c0' : '#f0d57a'; ctx.font = 'bold 18px "Courier New"'; ctx.textAlign = 'center';
+            ctx.fillText(c.text, c.x + c.w / 2, c.y + c.h / 2 + 6);
+          }
+        } else {
+          for (const s of GameState.taskUI.slots) {
+            this.rr(s.x, s.y, s.w, s.h, 8); ctx.fillStyle = s.card ? 'rgba(62,224,192,0.14)' : 'rgba(10,18,28,0.8)'; ctx.fill();
+            ctx.strokeStyle = s.card ? '#3ee0c0' : '#5c6b7e'; ctx.stroke();
+          }
+          for (const c of GameState.taskUI.cards) {
+            const h = InputHandler.hit(GameState.mouse.x, GameState.mouse.y, c); if (h) GameState.mouse.hovered = true;
+            this.rr(c.x, c.y, c.w, c.h, 8); ctx.fillStyle = h ? '#253344' : '#1e2736'; ctx.fill();
+            ctx.strokeStyle = h ? '#3ee0c0' : '#d4af37'; ctx.stroke();
+            ctx.fillStyle = '#d4af37'; ctx.font = 'bold 16px "Courier New"'; ctx.textAlign = 'center';
+            ctx.fillText(c.text, c.x + c.w / 2, c.y + c.h / 2 + 5);
+          }
+          const h1 = InputHandler.hit(GameState.mouse.x, GameState.mouse.y, GameState.taskUI.checkBtn);
+          const h2 = InputHandler.hit(GameState.mouse.x, GameState.mouse.y, GameState.taskUI.clearBtn);
+          if (h1 || h2) GameState.mouse.hovered = true;
+          this.btn(GameState.taskUI.checkBtn, h1); this.btn(GameState.taskUI.clearBtn, h2);
+        }
+        if (GameState.feedback) {
+          this.rr(310, 656, 660, 44, 8); ctx.fillStyle = GameState.feedback.type === 'good' ? '#123e36' : '#48141c'; ctx.fill();
+          ctx.fillStyle = '#ffffff'; ctx.font = 'bold 17px Georgia'; ctx.textAlign = 'center'; ctx.fillText(GameState.feedback.text, 640, 684);
+        }
+      } else {
+        const win = GameState.screen === 'VICTORY';
+        ctx.textAlign = 'center'; ctx.fillStyle = win ? '#d4af37' : '#e63946'; ctx.font = 'bold 50px Georgia';
+        ctx.fillText(win ? 'АКВИЛОН СПАСЁН!' : 'ПОРАЖЕНИЕ', 640, 220);
+        ctx.fillStyle = '#f1faee'; ctx.font = '23px Georgia';
+        this.wrap(win ? 'Тёмный Компилятор повержен. Все 5 глав пройдены!' : GameState.gameOverReason, 640, 300, 820, 34);
+        const b = { x: 470, y: 520, w: 340, h: 64, label: 'Новый случайный поход' }, h = InputHandler.hit(GameState.mouse.x, GameState.mouse.y, b);
+        if (h) GameState.mouse.hovered = true; this.btn(b, h);
+      }
+      ctx.strokeStyle = GameState.mouse.hovered ? '#3ee0c0' : '#d4af37'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(GameState.mouse.x, GameState.mouse.y); ctx.lineTo(GameState.mouse.x + 14, GameState.mouse.y + 10); ctx.lineTo(GameState.mouse.x + 8, GameState.mouse.y + 18); ctx.closePath(); ctx.stroke();
+    }
+  };
+  const resize = () => { const s = Math.min(window.innerWidth / WIDTH, window.innerHeight / HEIGHT); canvas.style.width = `${Math.floor(WIDTH * s)}px`; canvas.style.height = `${Math.floor(HEIGHT * s)}px`; };
+  window.addEventListener('resize', resize); resize(); AntiCheat.init(); InputHandler.init(); Renderer.initParticles();
+  let last = 0;
+  function loop(ts) {
+    const dt = (ts - last) / 1000 || 0.016; last = ts; GameState.time += dt;
+    if (GameState.feedback && GameState.feedback.type === 'bad' && (GameState.feedback.timer -= dt) <= 0) GameState.feedback = null;
+    Renderer.render(); requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
